@@ -173,3 +173,29 @@ class TestReduction:
     def test_validate_passes(self, n):
         *_, val_reduce = _import_kernels()
         assert val_reduce(n)
+
+    @CUDA
+    def test_mean_fp16_divides_before_rounding(self):
+        from triton_kernels.reduction import triton_mean, triton_sum
+
+        x = torch.ones(1 << 17, dtype=torch.float16, device="cuda")
+        assert torch.isinf(triton_sum(x))
+        torch.testing.assert_close(triton_mean(x), x.mean())
+
+    @CUDA
+    def test_noncontiguous_reductions_follow_tensor_stride(self):
+        from triton_kernels.reduction import triton_max, triton_mean, triton_sum
+
+        x = torch.arange(2060, dtype=torch.float32, device="cuda")[::2]
+        for reduction, reference in ((triton_sum, x.sum), (triton_max, x.max), (triton_mean, x.mean)):
+            torch.testing.assert_close(reduction(x), reference())
+
+    @CUDA
+    def test_empty_reduction_semantics(self):
+        from triton_kernels.reduction import triton_max, triton_mean, triton_sum
+
+        x = torch.empty(0, dtype=torch.float16, device="cuda")
+        torch.testing.assert_close(triton_sum(x), x.sum())
+        torch.testing.assert_close(triton_mean(x), x.mean(), equal_nan=True)
+        with pytest.raises(ValueError, match="non-empty"):
+            triton_max(x)
