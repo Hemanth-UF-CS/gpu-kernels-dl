@@ -49,6 +49,7 @@ again dominated by launch overhead.
 ```bash
 pip install -r requirements.txt pytest
 pytest -q                                        # CUDA tests skip without an NVIDIA GPU
+TRITON_INTERPRET=1 pytest -q tests/test_reduction_interpreter.py  # Linux CPU check
 
 python benchmarks/bench_matmul.py --out results/matmul.json
 python benchmarks/bench_softmax.py --out results/softmax.json
