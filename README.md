@@ -42,13 +42,15 @@ again dominated by launch overhead.
 |---|---|---|---|
 | Matmul | `triton_kernels/matmul.py` | `cuda_kernels/matmul.cu` | Blocked GEMM with `tl.dot` (tensor cores), L2-friendly grouped launch order, autotuned tile, pipeline and warp configs. The CUDA version is a 32x32 shared-memory tiled fp32 kernel next to a naive one. |
 | Softmax | `triton_kernels/softmax.py` | `cuda_kernels/softmax.cu` | One program per row. Triton keeps the row in registers (one read, one write). CUDA uses block-wide max and sum reductions with warp shuffles. |
-| Reduction | `triton_kernels/reduction.py` | | Two-phase sum, max and mean. Partial results are always fp32, so fp16 inputs keep precision. |
+| Reduction | `triton_kernels/reduction.py` | | Two-phase sum, max and mean. Partial results stay in fp32 through the mean's division. Sum retains the input dtype and can overflow when the result is outside that dtype's range. |
 
 ## Run
 
 ```bash
-pip install -r requirements.txt
-pytest -q                                        # 20 tests, skipped without a GPU
+pip install -r requirements.txt pytest
+pytest -q                                        # CUDA tests skip without an NVIDIA GPU
+pip install numpy                                 # required for the Linux CPU interpreter
+TRITON_INTERPRET=1 pytest -q tests/test_reduction_interpreter.py
 
 python benchmarks/bench_matmul.py --out results/matmul.json
 python benchmarks/bench_softmax.py --out results/softmax.json

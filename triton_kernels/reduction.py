@@ -8,13 +8,10 @@ Implements three common reductions used in deep learning:
 
 Each uses a two-phase approach:
   Phase 1  — each block reduces its local tile to a single scalar.
-  Phase 2  — a single warp reduces the per-block results.
+  Phase 2  — reduce the per-block results until one scalar remains.
 
-For tensors that fit in a single block, phase 2 is skipped.
-
-Bug fix (2026-05-20): partials were allocated with the input dtype, causing
-silent overflow on float16 inputs with large N.  Partials are now always
-float32 regardless of input dtype; the final result is cast back to input dtype.
+The partials use float32. Mean divides the final float32 sum before rounding to
+the input dtype, because the sum can overflow float16 when the mean fits.
 """
 
 from __future__ import annotations
@@ -63,29 +60,35 @@ def max_reduce_kernel(
 BLOCK_SIZE = 1024
 
 
+def _sum_fp32(x: torch.Tensor) -> torch.Tensor:
+    if x.numel() == 0:
+        return torch.zeros((), dtype=torch.float32, device=x.device)
+
+    x = x.contiguous()
+    while True:
+        n = x.numel()
+        n_blocks = triton.cdiv(n, BLOCK_SIZE)
+        partials = torch.empty(n_blocks, dtype=torch.float32, device=x.device)
+        sum_reduce_kernel[(n_blocks,)](x, partials, n, BLOCK_SIZE=BLOCK_SIZE)
+        if n_blocks == 1:
+            return partials[0]
+        x = partials
+
+
 def triton_sum(x: torch.Tensor) -> torch.Tensor:
     """Sum all elements of a 1-D CUDA tensor. Always accumulates in float32."""
     assert x.is_cuda and x.ndim == 1
-    original_dtype = x.dtype
-    n = x.numel()
-    n_blocks = triton.cdiv(n, BLOCK_SIZE)
-    # Partials always float32 to avoid overflow on fp16 inputs with large N
-    partials = torch.empty(n_blocks, dtype=torch.float32, device=x.device)
-
-    sum_reduce_kernel[(n_blocks,)](x, partials, n, BLOCK_SIZE=BLOCK_SIZE)
-
-    if n_blocks == 1:
-        return partials[0].to(original_dtype)
-    # Recurse: partials is already float32 so no further casting needed
-    result = triton_sum(partials)
-    return result.to(original_dtype)
+    return _sum_fp32(x).to(x.dtype)
 
 
 def triton_max(x: torch.Tensor) -> torch.Tensor:
     """Max of all elements of a 1-D CUDA tensor. Always accumulates in float32."""
     assert x.is_cuda and x.ndim == 1
+    x = x.contiguous()
     original_dtype = x.dtype
     n = x.numel()
+    if n == 0:
+        raise ValueError("triton_max requires a non-empty tensor")
     n_blocks = triton.cdiv(n, BLOCK_SIZE)
     partials = torch.empty(n_blocks, dtype=torch.float32, device=x.device)
 
@@ -98,7 +101,8 @@ def triton_max(x: torch.Tensor) -> torch.Tensor:
 
 
 def triton_mean(x: torch.Tensor) -> torch.Tensor:
-    return triton_sum(x) / x.numel()
+    assert x.is_cuda and x.ndim == 1
+    return (_sum_fp32(x) / x.numel()).to(x.dtype)
 
 
 # ---------------------------------------------------------------------------
@@ -129,16 +133,13 @@ def validate(n: int = 1 << 20) -> bool:
 
 
 def validate_fp16(n: int = 1 << 20) -> bool:
-    """Confirm no overflow on float16 input — this would silently fail before the fix."""
-    torch.manual_seed(0)
-    # Use values near fp16 max to stress-test accumulation
+    """Compare both the sum and mean with PyTorch in the input dtype."""
     x = torch.full((n,), 0.5, device="cuda", dtype=torch.float16)
-    expected = 0.5 * n
-
-    out = triton_sum(x)
-    ok = abs(out.item() - expected) / expected < 0.001
-    print(f"fp16 overflow test (n={n:,}, expected={expected}): {'PASS' if ok else 'FAIL'} (got {out.item():.1f})")
-    return ok
+    ok_sum = torch.allclose(triton_sum(x), x.sum())
+    ok_mean = torch.allclose(triton_mean(x), x.mean())
+    passed = ok_sum and ok_mean
+    print(f"fp16 reduction validation (n={n:,}): {'PASS' if passed else 'FAIL'}")
+    return passed
 
 
 if __name__ == "__main__":

@@ -16,8 +16,12 @@ jobs:
       - name: Install (CPU torch; GPU tests skip without CUDA)
         run: |
           pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install triton pytest
+          pip install triton numpy pytest
       - run: pytest -q
+      - name: Check reduction arithmetic with the CPU interpreter
+        env:
+          TRITON_INTERPRET: '1'
+        run: pytest -q tests/test_reduction_interpreter.py
 
   cuda-build:
     runs-on: ubuntu-latest
